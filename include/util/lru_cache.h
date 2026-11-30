@@ -71,6 +71,7 @@ public:
         auto it = map_.find(key);
         if (it != map_.end()) {
             it->second->value = std::move(value);
+            move_to_front(it->second);
             return;
         }
 

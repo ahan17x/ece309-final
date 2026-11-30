@@ -236,6 +236,31 @@ TEST(heap_top_k_matches_full_sort) {
     }
 }
 
+TEST(lru_get_refreshes_and_put_updates_in_place) {
+    LruCache<std::string, int> c(3);
+    c.put("a", 1);
+    c.put("b", 2);
+    c.put("c", 3);
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<std::string>{"c", "b", "a"}));
+
+    REQUIRE(c.get("a") != nullptr);
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<std::string>{"a", "c", "b"}));
+
+    c.put("b", 20);
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<std::string>{"b", "a", "c"}));
+    CHECK_EQ(c.size(), std::size_t{3});
+    CHECK_EQ(c.stats().evictions, std::size_t{0});
+    REQUIRE(c.get("b") != nullptr);
+    CHECK_EQ(*c.get("b"), 20);
+
+    CHECK(c.contains("c"));
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<std::string>{"b", "a", "c"}));
+
+    c.put("d", 4);
+    CHECK(!c.contains("c"));
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<std::string>{"d", "b", "a"}));
+}
+
 TEST(lru_capacity_zero_and_one) {
     LruCache<int, int> zero(0);
     zero.put(1, 1);
