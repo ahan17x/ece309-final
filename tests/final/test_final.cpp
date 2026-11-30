@@ -38,8 +38,14 @@
 #include "util/lru_cache.h"
 #include "util/min_heap.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
+#include <numeric>
+#include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -189,8 +195,111 @@ TEST(index_ranking_and_ties) {
     CHECK_EQ(*ix.postings("numbers"), (std::vector<std::size_t>{0, 1}));
 }
 
-// =========================================================================
-// Your tests (at least 12 more). Spec §8 lists what they must cover.
-// =========================================================================
+TEST(heap_empty_top_and_pop_throw) {
+    MinHeap<int> h;
+    bool threw = false;
+    try { (void)h.top(); } catch (const std::out_of_range&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { (void)h.pop(); } catch (const std::out_of_range&) { threw = true; }
+    CHECK(threw);
+
+    h.push(7);
+    CHECK_EQ(h.pop(), 7);
+    CHECK(h.empty());
+    threw = false;
+    try { (void)h.pop(); } catch (const std::out_of_range&) { threw = true; }
+    CHECK(threw);
+}
+
+TEST(heap_top_k_edge_cases) {
+    std::vector<int> v{5, 1, 9, 3, 7};
+    CHECK_EQ(top_k(v, 2), (std::vector<int>{9, 7}));
+    CHECK(top_k(v, 0).empty());
+    CHECK(top_k(std::vector<int>{}, 3).empty());
+    CHECK_EQ(top_k(v, 5), (std::vector<int>{9, 7, 5, 3, 1}));
+    CHECK_EQ(top_k(v, 50), (std::vector<int>{9, 7, 5, 3, 1}));
+    CHECK_EQ(top_k(std::vector<int>{4, 4, 4, 2}, 2), (std::vector<int>{4, 4}));
+}
+
+TEST(heap_top_k_matches_full_sort) {
+    std::mt19937 rng(309);
+    for (int round = 0; round < 50; ++round) {
+        std::vector<int> v(rng() % 200);
+        for (int& x : v) x = static_cast<int>(rng() % 50);
+        for (std::size_t k : {1u, 2u, 10u, 64u, 300u}) {
+            std::vector<int> want = v;
+            std::sort(want.begin(), want.end(), std::greater<int>());
+            if (want.size() > k) want.resize(k);
+            CHECK_EQ(top_k(v, k), want);
+        }
+    }
+}
+
+TEST(lru_capacity_zero_and_one) {
+    LruCache<int, int> zero(0);
+    zero.put(1, 1);
+    CHECK_EQ(zero.size(), std::size_t{0});
+    CHECK(zero.get(1) == nullptr);
+    CHECK_EQ(zero.stats().misses, std::size_t{1});
+    CHECK_EQ(zero.stats().evictions, std::size_t{0});
+
+    LruCache<int, int> one(1);
+    one.put(1, 10);
+    one.put(2, 20);
+    CHECK(!one.contains(1));
+    REQUIRE(one.get(2) != nullptr);
+    CHECK_EQ(*one.get(2), 20);
+    one.put(2, 21);
+    CHECK_EQ(*one.get(2), 21);
+    CHECK_EQ(one.stats().evictions, std::size_t{1});
+    CHECK(one.erase(2));
+    CHECK_EQ(one.size(), std::size_t{0});
+    CHECK(one.keys_mru_to_lru().empty());
+    one.put(3, 30);
+    CHECK_EQ(one.keys_mru_to_lru(), (std::vector<int>{3}));
+}
+
+TEST(lru_erase_head_middle_tail) {
+    LruCache<int, int> c(5);
+    for (int k = 1; k <= 5; ++k) c.put(k, k);
+    CHECK(c.erase(5));
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<int>{4, 3, 2, 1}));
+    CHECK(c.erase(3));
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<int>{4, 2, 1}));
+    CHECK(c.erase(1));
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<int>{4, 2}));
+    CHECK(!c.erase(1));
+    CHECK_EQ(c.size(), std::size_t{2});
+    CHECK_EQ(c.stats().evictions, std::size_t{0});
+
+    c.put(6, 6);
+    c.put(7, 7);
+    c.put(8, 8);
+    c.put(9, 9);
+    CHECK_EQ(c.keys_mru_to_lru(), (std::vector<int>{9, 8, 7, 6, 4}));
+}
+
+TEST(lru_stats_and_clear) {
+    LruCache<std::string, std::string> c(2);
+    CHECK(c.get("x") == nullptr);
+    c.put("x", "1");
+    c.put("y", "2");
+    CHECK(c.get("x") != nullptr);
+    CHECK(c.get("x") != nullptr);
+    c.put("z", "3");
+    CHECK(c.get("y") == nullptr);
+    LruCache<std::string, std::string>::Stats s = c.stats();
+    CHECK_EQ(s.hits, std::size_t{2});
+    CHECK_EQ(s.misses, std::size_t{2});
+    CHECK_EQ(s.evictions, std::size_t{1});
+
+    c.clear();
+    CHECK_EQ(c.size(), std::size_t{0});
+    CHECK(c.keys_mru_to_lru().empty());
+    CHECK_EQ(c.stats().hits, std::size_t{2});
+    c.put("w", "4");
+    CHECK(c.contains("w"));
+}
 
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }

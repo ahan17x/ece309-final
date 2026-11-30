@@ -80,7 +80,7 @@ private:
         while (2 * i + 1 < n) {
             std::size_t child = 2 * i + 1;
             // go to the smaller kid, right one only if it exists
-            if (child + 1 < n && less_(data_[child + 1], data_[i])) {
+            if (child + 1 < n && less_(data_[child + 1], data_[child])) {
                 child = child + 1;
             }
             if (less_(data_[child], data_[i])) {
