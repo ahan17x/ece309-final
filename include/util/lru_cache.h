@@ -94,17 +94,26 @@ public:
 
     // Removes the key if present (not an eviction). Returns whether it was.
     bool erase(const Key& key) {
-        // TODO
-        (void)key;
-        return false;
+        auto it = map_.find(key);
+        if (it == map_.end()) return false;
+        Node* node = it->second;
+        remove_from_list(node);
+        map_.erase(it);
+        delete node;
+        return true;
     }
 
     // Removes every entry. Stats are kept.
     void clear() {
-        // TODO: delete every node, empty the map, reset head_/tail_.
-        // Clue: save n->next in a local BEFORE  delete n;  a loop like
-        //   for (Node* n = head_; n; n = n->next) delete n;
-        // reads n->next from freed memory.
+        Node* cur = head_;
+        while (cur != nullptr) {
+            Node* next = cur->next;
+            delete cur;
+            cur = next;
+        }
+        head_ = nullptr;
+        tail_ = nullptr;
+        map_.clear();
     }
 
     std::size_t size() const noexcept { return map_.size(); }
