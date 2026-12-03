@@ -20,7 +20,7 @@ ContextPlan select_context(const std::vector<ContextItem>& items,
         // heap pops lowest rank first, ties go to the oldest
         MinHeap<std::pair<int, std::size_t>> heap;
         for (std::size_t i = 0; i < recent_start; i++) {
-            if (items[i].role == Role::System) continue;
+            if (items[i].role == Role::System || items[i].pinned) continue;
             heap.push({drop_rank(items[i].role), i});
         }
 

@@ -197,6 +197,10 @@ TEST(index_ranking_and_ties) {
 
 namespace {
 
+double elapsed_ms(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 std::vector<std::uint64_t> inorder_ids(const MemoryIndex& t) {
     std::vector<std::uint64_t> ids;
     t.for_each_in_order([&](const MemoryRecord& r) { ids.push_back(r.id); });
@@ -229,6 +233,22 @@ TEST(heap_empty_top_and_pop_throw) {
     CHECK(threw);
 }
 
+TEST(heap_custom_comparators) {
+    MinHeap<int, std::greater<int>> maxh;
+    for (int x : {3, 9, 1, 9, 4}) maxh.push(x);
+    std::vector<int> got;
+    while (!maxh.empty()) got.push_back(maxh.pop());
+    CHECK_EQ(got, (std::vector<int>{9, 9, 4, 3, 1}));
+
+    struct Job { int pri; std::string name; };
+    auto by_pri = [](const Job& a, const Job& b) { return a.pri < b.pri; };
+    std::vector<Job> jobs{{2, "b"}, {5, "e"}, {1, "a"}, {4, "d"}};
+    std::vector<Job> best = top_k(jobs, 2, by_pri);
+    REQUIRE(best.size() == 2u);
+    CHECK_EQ(best[0].name, std::string("e"));
+    CHECK_EQ(best[1].name, std::string("d"));
+}
+
 TEST(heap_top_k_edge_cases) {
     std::vector<int> v{5, 1, 9, 3, 7};
     CHECK_EQ(top_k(v, 2), (std::vector<int>{9, 7}));
@@ -251,6 +271,32 @@ TEST(heap_top_k_matches_full_sort) {
             CHECK_EQ(top_k(v, k), want);
         }
     }
+}
+
+TEST(heap_top_k_vs_sort_timing) {
+    std::mt19937 rng(1);
+    std::vector<int> v(100000);
+    for (int& x : v) x = static_cast<int>(rng());
+
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<int> best = top_k(v, 10);
+    double heap_ms = elapsed_ms(t0);
+
+    std::vector<int> sorted = v;
+    t0 = std::chrono::steady_clock::now();
+    std::sort(sorted.begin(), sorted.end(), std::greater<int>());
+    double sort_ms = elapsed_ms(t0);
+
+    sorted.resize(10);
+    CHECK_EQ(best, sorted);
+    std::printf("    [timing] n=100000: top_k(k=10) %.3f ms, std::sort %.3f ms\n", heap_ms, sort_ms);
+
+    // count compares so we know top_k isnt just sorting
+    long compares = 0;
+    auto counting = [&compares](int a, int b) { ++compares; return a < b; };
+    CHECK_EQ(top_k(v, 10, counting), best);
+    CHECK(compares < 200000);
+    std::printf("    [count] top_k(k=10) used %ld comparisons for n=100000\n", compares);
 }
 
 TEST(lru_get_refreshes_and_put_updates_in_place) {
@@ -410,6 +456,34 @@ TEST(bst_in_order_and_height_by_hand) {
     CHECK_EQ(t.height(), std::size_t{1});
 }
 
+TEST(bst_height_sequential_vs_shuffled) {
+    std::vector<std::uint64_t> ids(1000);
+    std::iota(ids.begin(), ids.end(), std::uint64_t{1});
+
+    MemoryIndex seq;
+    for (std::uint64_t id : ids) REQUIRE(seq.insert(MemoryRecord{id, ""}));
+
+    std::mt19937 rng(42);
+    std::shuffle(ids.begin(), ids.end(), rng);
+    MemoryIndex mixed;
+    for (std::uint64_t id : ids) REQUIRE(mixed.insert(MemoryRecord{id, ""}));
+
+    CHECK_EQ(seq.height(), std::size_t{1000});
+    CHECK(mixed.height() < 40u);
+    CHECK_EQ(inorder_ids(seq), inorder_ids(mixed));
+    std::printf("    [height] ids 1..1000: in order %zu, shuffled %zu\n", seq.height(), mixed.height());
+
+    std::size_t found = 0;
+    auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 10000; ++i) found += seq.find(rng() % 1000 + 1) != nullptr;
+    double seq_ms = elapsed_ms(t0);
+    t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 10000; ++i) found += mixed.find(rng() % 1000 + 1) != nullptr;
+    double mixed_ms = elapsed_ms(t0);
+    CHECK_EQ(found, std::size_t{20000});
+    std::printf("    [timing] 10000 finds: in order %.3f ms, shuffled %.3f ms\n", seq_ms, mixed_ms);
+}
+
 TEST(bst_memory_store_end_to_end) {
     MemoryStore store;
     std::uint64_t a = store.remember("demo is on Dec 3");
@@ -424,6 +498,66 @@ TEST(bst_memory_store_end_to_end) {
     std::vector<MemoryRecord> hits = store.recall("demo", 5);
     REQUIRE(hits.size() == 2u);
     CHECK_EQ(hits[0].id, c);
+}
+
+TEST(ctx_fits_keeps_everything) {
+    std::vector<ContextItem> items{{Role::System, 5, false}, {Role::User, 5, false}, {Role::Tool, 5, false}};
+    ContextPlan p = select_context(items, 15, 0);
+    CHECK_EQ(p.keep, (std::vector<std::size_t>{0, 1, 2}));
+    CHECK_EQ(p.total_tokens, std::size_t{15});
+    CHECK(!p.over_budget);
+
+    ContextPlan empty = select_context({}, 0, 4);
+    CHECK(empty.keep.empty());
+    CHECK_EQ(empty.total_tokens, std::size_t{0});
+    CHECK(!empty.over_budget);
+}
+
+TEST(ctx_system_pinned_recent_survive) {
+    std::vector<ContextItem> items{
+        {Role::System, 100, false},
+        {Role::Tool, 100, true},
+        {Role::Tool, 100, false},
+        {Role::User, 100, false},
+        {Role::Tool, 100, false},
+        {Role::Assistant, 100, false}};
+    ContextPlan p = select_context(items, 10, 2);
+    CHECK_EQ(p.keep, (std::vector<std::size_t>{0, 1, 4, 5}));
+    CHECK_EQ(p.total_tokens, std::size_t{400});
+    CHECK(p.over_budget);
+
+    ContextPlan all = select_context(items, 10, 99);
+    CHECK_EQ(all.keep.size(), items.size());
+    CHECK(all.over_budget);
+}
+
+TEST(ctx_tools_first_then_oldest) {
+    std::vector<ContextItem> items{
+        {Role::User, 10, false},
+        {Role::Assistant, 10, false},
+        {Role::Tool, 10, false},
+        {Role::User, 10, false},
+        {Role::Assistant, 10, false},
+        {Role::Tool, 10, false},
+        {Role::User, 10, false}};
+    CHECK_EQ(select_context(items, 60, 1).keep, (std::vector<std::size_t>{0, 1, 3, 4, 5, 6}));
+    CHECK_EQ(select_context(items, 50, 1).keep, (std::vector<std::size_t>{0, 1, 3, 4, 6}));
+    CHECK_EQ(select_context(items, 40, 1).keep, (std::vector<std::size_t>{0, 3, 4, 6}));
+    CHECK_EQ(select_context(items, 30, 1).keep, (std::vector<std::size_t>{0, 3, 6}));
+    CHECK_EQ(select_context(items, 20, 1).keep, (std::vector<std::size_t>{3, 6}));
+    ContextPlan p = select_context(items, 5, 1);
+    CHECK_EQ(p.keep, (std::vector<std::size_t>{6}));
+    CHECK_EQ(p.total_tokens, std::size_t{10});
+    CHECK(p.over_budget);
+}
+
+TEST(ctx_stops_as_soon_as_it_fits) {
+    std::vector<ContextItem> items{
+        {Role::User, 10, false}, {Role::Tool, 500, false}, {Role::Tool, 10, false}, {Role::User, 10, false}};
+    ContextPlan p = select_context(items, 40, 1);
+    CHECK_EQ(p.keep, (std::vector<std::size_t>{0, 2, 3}));
+    CHECK_EQ(p.total_tokens, std::size_t{30});
+    CHECK(!p.over_budget);
 }
 
 TEST(pol_allowlist_exact_match) {
@@ -566,6 +700,189 @@ TEST(pol_default_chain_like_main) {
     Decision d = chain.evaluate(make_req("ls"));
     CHECK(d.kind == Decision::Kind::Deny);
     CHECK_EQ(d.policy, std::string("ratelimit"));
+}
+
+TEST(graph_chain_order) {
+    DepGraph g;
+    for (const char* n : {"a", "b", "c"}) REQUIRE(g.add_node(n));
+    CHECK(!g.add_node("a"));
+    REQUIRE(g.add_edge("a", "b"));
+    REQUIRE(g.add_edge("b", "c"));
+    CHECK(!g.add_edge("a", "b"));
+    CHECK(!g.add_edge("zz", "a"));
+    CHECK_EQ(g.node_count(), std::size_t{3});
+    std::vector<std::string> order;
+    std::string error;
+    REQUIRE(g.order_from("a", &order, &error));
+    CHECK_EQ(order, (std::vector<std::string>{"c", "b", "a"}));
+    REQUIRE(g.order_from("c", &order, &error));
+    CHECK_EQ(order, (std::vector<std::string>{"c"}));
+}
+
+TEST(graph_wide_diamond_each_once) {
+    DepGraph g;
+    for (const char* n : {"a", "b", "c", "d", "e", "f"}) g.add_node(n);
+    for (const char* n : {"b", "c", "d"}) {
+        g.add_edge("a", n);
+        g.add_edge(n, "e");
+    }
+    g.add_edge("e", "f");
+    std::vector<std::string> order;
+    std::string error;
+    REQUIRE(g.order_from("a", &order, &error));
+    CHECK_EQ(order, (std::vector<std::string>{"f", "e", "b", "c", "d", "a"}));
+    CHECK_EQ(g.requirements("a"), (std::vector<std::string>{"b", "c", "d"}));
+    CHECK(g.requirements("nope").empty());
+}
+
+TEST(graph_self_loop_and_three_cycle) {
+    DepGraph g;
+    g.add_node("a");
+    g.add_edge("a", "a");
+    std::vector<std::string> order;
+    std::string error;
+    CHECK(!g.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("cycle: a -> a"));
+
+    DepGraph h;
+    for (const char* n : {"a", "b", "c"}) h.add_node(n);
+    h.add_edge("a", "b");
+    h.add_edge("b", "c");
+    h.add_edge("c", "a");
+    CHECK(!h.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("cycle: a -> b -> c -> a"));
+    CHECK(!h.order_from("b", &order, &error));
+    CHECK_EQ(error, std::string("cycle: b -> c -> a -> b"));
+}
+
+TEST(graph_cycle_not_through_root) {
+    DepGraph g;
+    for (const char* n : {"a", "b", "c"}) g.add_node(n);
+    g.add_edge("a", "b");
+    g.add_edge("b", "c");
+    g.add_edge("c", "b");
+    std::vector<std::string> order;
+    std::string error;
+    CHECK(!g.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("cycle: b -> c -> b"));
+}
+
+TEST(graph_missing_and_unknown) {
+    DepGraph g;
+    g.add_node("a");
+    g.add_node("b");
+    g.add_edge("a", "b");
+    REQUIRE(g.add_edge("b", "gone"));
+    std::vector<std::string> order;
+    std::string error;
+    CHECK(!g.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("missing: gone (required by b)"));
+    CHECK(!g.order_from("nope", &order, &error));
+    CHECK_EQ(error, std::string("unknown: nope"));
+    CHECK(!g.has_node("gone"));
+}
+
+TEST(graph_dependents_nearest_first) {
+    DepGraph g;
+    for (const char* n : {"app", "ui", "base", "util", "tool", "cli", "ex"}) g.add_node(n);
+    g.add_edge("app", "ui");
+    g.add_edge("ui", "base");
+    g.add_edge("ui", "util");
+    g.add_edge("tool", "base");
+    g.add_edge("cli", "app");
+    g.add_edge("ex", "ui");
+    CHECK_EQ(g.dependents("base"), (std::vector<std::string>{"tool", "ui", "app", "ex", "cli"}));
+    CHECK_EQ(g.dependents("ui"), (std::vector<std::string>{"app", "ex", "cli"}));
+    CHECK(g.dependents("cli").empty());
+    CHECK(g.dependents("nobody").empty());
+
+    g.add_edge("tool", "ghost");
+    g.add_edge("base", "tool");
+    CHECK_EQ(g.dependents("ghost"), (std::vector<std::string>{"tool", "base", "ui", "app", "ex", "cli"}));
+    CHECK_EQ(g.dependents("tool"), (std::vector<std::string>{"base", "ui", "app", "ex", "cli"}));
+}
+
+TEST(graph_catalog_loads_bodies_through_cache) {
+    TempDir d;
+    write_skill(d.path(), "fmt", "format numbers", {}, "FMT BODY");
+    write_skill(d.path(), "table", "draw a table", {"fmt"}, "TABLE BODY");
+    write_skill(d.path(), "report", "csv report", {"table", "fmt"}, "REPORT BODY");
+    SkillCatalog cat(8);
+    REQUIRE(cat.scan(d.path()).loaded == 3u);
+    CHECK_EQ(cat.body_reads(), std::size_t{0});
+
+    std::string text, error;
+    REQUIRE(cat.load("report", &text, &error));
+    std::size_t f = text.find("FMT BODY"), t = text.find("TABLE BODY"), r = text.find("REPORT BODY");
+    REQUIRE(f != std::string::npos);
+    REQUIRE(t != std::string::npos);
+    REQUIRE(r != std::string::npos);
+    CHECK(f < t);
+    CHECK(t < r);
+    CHECK_EQ(cat.body_reads(), std::size_t{3});
+
+    REQUIRE(cat.load("report", &text, &error));
+    CHECK_EQ(cat.body_reads(), std::size_t{3});
+    CHECK_EQ(cat.dependents("fmt"), (std::vector<std::string>{"report", "table"}));
+}
+
+TEST(index_postings_once_per_doc) {
+    SkillIndex ix;
+    ix.add(0, "csv csv CSV report");
+    ix.add(1, "Report, report!");
+    ix.add(2, "table");
+    REQUIRE(ix.postings("csv") != nullptr);
+    CHECK_EQ(*ix.postings("csv"), (std::vector<std::size_t>{0}));
+    CHECK_EQ(*ix.postings("report"), (std::vector<std::size_t>{0, 1}));
+    CHECK(ix.postings("missing") == nullptr);
+    CHECK_EQ(ix.word_count(), std::size_t{3});
+}
+
+TEST(index_empty_cases_and_repeated_query_words) {
+    SkillIndex ix;
+    CHECK(ix.search("anything", 5).empty());
+    ix.add(0, "alpha beta");
+    ix.add(1, "beta");
+    CHECK(ix.search("", 5).empty());
+    CHECK(ix.search("  ,, ", 5).empty());
+    CHECK(ix.search("gamma", 5).empty());
+    CHECK(ix.search("alpha", 0).empty());
+    CHECK_EQ(ix.search("beta beta beta", 5), (std::vector<std::size_t>{0, 1}));
+    CHECK_EQ(ix.search("BETA alpha", 5), (std::vector<std::size_t>{0, 1}));
+}
+
+TEST(index_matches_linear_and_timing) {
+    std::mt19937 rng(7);
+    auto word = [&]() { return "w" + std::to_string(rng() % 400); };
+
+    for (std::size_t n : {100u, 1000u, 5000u}) {
+        std::vector<std::string> docs;
+        SkillIndex ix;
+        for (std::size_t id = 0; id < n; ++id) {
+            std::string text;
+            for (int i = 0; i < 10; ++i) text += word() + " ";
+            docs.push_back(text);
+            ix.add(id, text);
+        }
+        std::vector<std::string> queries;
+        for (int q = 0; q < 50; ++q) queries.push_back(word() + " " + word());
+
+        for (const std::string& q : queries) CHECK_EQ(ix.search(q, 5), linear_search(docs, q, 5));
+
+        const int index_reps = 2000;
+        auto t0 = std::chrono::steady_clock::now();
+        std::size_t sink = 0;
+        for (int i = 0; i < index_reps; ++i) sink += ix.search(queries[i % queries.size()], 5).size();
+        double index_ms = elapsed_ms(t0) / index_reps;
+
+        const int linear_reps = 20;
+        t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < linear_reps; ++i) sink += linear_search(docs, queries[i % queries.size()], 5).size();
+        double linear_ms = elapsed_ms(t0) / linear_reps;
+
+        CHECK(sink > 0);
+        std::printf("    [timing] %4zu docs: index %.4f ms/query, linear %.4f ms/query\n", n, index_ms, linear_ms);
+    }
 }
 
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }
