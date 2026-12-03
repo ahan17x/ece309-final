@@ -57,29 +57,17 @@ public:
     void clear();
 
 private:
-    // ===== YOUR REPRESENTATION GOES HERE =====
-    // Suggested: a Node struct holding a MemoryRecord and left/right
-    // pointers, a root pointer, and a node count (below), plus helpers that
-    // you declare here and define in memory_index.cpp, for example:
-    //
-    //   static void        destroy(Node* n);              // post-order delete
-    //   static std::size_t height_of(const Node* n);
-    //   static void        in_order(const Node* n,
-    //                               const std::function<void(const MemoryRecord&)>& fn);
-    //   static Node*       remove_node(Node* n, std::uint64_t id, bool* removed);
-    //       // returns the new root of this subtree, so the caller writes
-    //       //   root_ = remove_node(root_, id, &removed);
-    //
-    // Clue: a static helper cannot touch count_. Change count_ in the public
-    // insert()/remove() instead, exactly once per success.
-    // Clue: in the .cpp, a helper that RETURNS Node* must be written
-    //   MemoryIndex::Node* MemoryIndex::remove_node(...)
-    // (plain "Node*" there gives "'Node' does not name a type").
     struct Node {
         MemoryRecord rec;
         Node*        left = nullptr;
         Node*        right = nullptr;
     };
+
+    static void        destroy(Node* n);
+    static std::size_t height_of(const Node* n);
+    static void        in_order(const Node* n,
+                                const std::function<void(const MemoryRecord&)>& fn);
+    static Node*       remove_node(Node* n, std::uint64_t id, bool* removed);
 
     Node*       root_ = nullptr;
     std::size_t count_ = 0;

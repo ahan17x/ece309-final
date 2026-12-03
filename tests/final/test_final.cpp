@@ -195,6 +195,16 @@ TEST(index_ranking_and_ties) {
     CHECK_EQ(*ix.postings("numbers"), (std::vector<std::size_t>{0, 1}));
 }
 
+namespace {
+
+std::vector<std::uint64_t> inorder_ids(const MemoryIndex& t) {
+    std::vector<std::uint64_t> ids;
+    t.for_each_in_order([&](const MemoryRecord& r) { ids.push_back(r.id); });
+    return ids;
+}
+
+}
+
 TEST(heap_empty_top_and_pop_throw) {
     MinHeap<int> h;
     bool threw = false;
@@ -325,6 +335,88 @@ TEST(lru_stats_and_clear) {
     CHECK_EQ(c.stats().hits, std::size_t{2});
     c.put("w", "4");
     CHECK(c.contains("w"));
+}
+
+TEST(bst_remove_leaf_and_one_child) {
+    MemoryIndex t;
+    for (std::uint64_t id : {50, 30, 70, 20, 40, 60, 80}) REQUIRE(t.insert(MemoryRecord{id, ""}));
+    REQUIRE(t.remove(20));
+    CHECK_EQ(inorder_ids(t), (std::vector<std::uint64_t>{30, 40, 50, 60, 70, 80}));
+    REQUIRE(t.remove(30));
+    CHECK_EQ(inorder_ids(t), (std::vector<std::uint64_t>{40, 50, 60, 70, 80}));
+    CHECK_EQ(t.height(), std::size_t{3});
+    CHECK(!t.remove(30));
+    CHECK(!t.remove(999));
+    CHECK_EQ(t.size(), std::size_t{5});
+}
+
+TEST(bst_two_children_successor_has_right_child) {
+    MemoryIndex t;
+    for (std::uint64_t id : {50, 70, 60, 90, 80, 85}) REQUIRE(t.insert(MemoryRecord{id, "m" + std::to_string(id)}));
+    REQUIRE(t.remove(70));
+    CHECK_EQ(inorder_ids(t), (std::vector<std::uint64_t>{50, 60, 80, 85, 90}));
+    REQUIRE(t.find(85) != nullptr);
+    CHECK_EQ(t.find(85)->text, std::string("m85"));
+    REQUIRE(t.find(80) != nullptr);
+    CHECK_EQ(t.find(80)->text, std::string("m80"));
+    CHECK_EQ(t.size(), std::size_t{5});
+}
+
+TEST(bst_remove_root_until_empty) {
+    MemoryIndex t;
+    for (std::uint64_t id : {50, 30, 70, 20, 40}) REQUIRE(t.insert(MemoryRecord{id, ""}));
+    REQUIRE(t.remove(50));
+    CHECK_EQ(inorder_ids(t), (std::vector<std::uint64_t>{20, 30, 40, 70}));
+    REQUIRE(t.remove(70));
+    CHECK_EQ(inorder_ids(t), (std::vector<std::uint64_t>{20, 30, 40}));
+
+    while (t.size() > 0) {
+        std::uint64_t first = inorder_ids(t).front();
+        REQUIRE(t.remove(first));
+    }
+    CHECK_EQ(t.height(), std::size_t{0});
+    CHECK(inorder_ids(t).empty());
+    CHECK(!t.remove(20));
+    REQUIRE(t.insert(MemoryRecord{5, "again"}));
+    CHECK_EQ(t.size(), std::size_t{1});
+}
+
+TEST(bst_duplicate_insert_rejected) {
+    MemoryIndex t;
+    REQUIRE(t.insert(MemoryRecord{3, "first"}));
+    CHECK(!t.insert(MemoryRecord{3, "second"}));
+    CHECK_EQ(t.size(), std::size_t{1});
+    REQUIRE(t.find(3) != nullptr);
+    CHECK_EQ(t.find(3)->text, std::string("first"));
+}
+
+TEST(bst_in_order_and_height_by_hand) {
+    // longest path is 8 10 14 12 13 so height should be 5
+    MemoryIndex t;
+    CHECK_EQ(t.height(), std::size_t{0});
+    for (std::uint64_t id : {8, 4, 10, 2, 6, 14, 5, 12, 13}) REQUIRE(t.insert(MemoryRecord{id, ""}));
+    CHECK_EQ(inorder_ids(t), (std::vector<std::uint64_t>{2, 4, 5, 6, 8, 10, 12, 13, 14}));
+    CHECK_EQ(t.height(), std::size_t{5});
+    t.clear();
+    CHECK_EQ(t.size(), std::size_t{0});
+    REQUIRE(t.insert(MemoryRecord{1, ""}));
+    CHECK_EQ(t.height(), std::size_t{1});
+}
+
+TEST(bst_memory_store_end_to_end) {
+    MemoryStore store;
+    std::uint64_t a = store.remember("demo is on Dec 3");
+    std::uint64_t b = store.remember("bring a laptop");
+    std::uint64_t c = store.remember("the demo room is EB2");
+    CHECK(store.forget(b));
+    CHECK(!store.forget(b));
+    std::vector<MemoryRecord> all = store.list();
+    REQUIRE(all.size() == 2u);
+    CHECK_EQ(all[0].id, a);
+    CHECK_EQ(all[1].id, c);
+    std::vector<MemoryRecord> hits = store.recall("demo", 5);
+    REQUIRE(hits.size() == 2u);
+    CHECK_EQ(hits[0].id, c);
 }
 
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }

@@ -2,53 +2,135 @@
 
 #include "memory/memory_index.h"
 
+#include <utility>
+
 MemoryIndex::~MemoryIndex() {
-    // TODO: free every node (post-order: both children before the node).
-    (void)root_;
+    destroy(root_);
 }
 
 bool MemoryIndex::insert(MemoryRecord rec) {
-    // TODO: walk down from root_ (smaller ids left, larger right). Equal id:
-    // return false and change nothing. Otherwise attach a new Node where the
-    // walk fell off the tree, ++count_, return true.
-    // Clue: memory ids arrive as 1, 2, 3, ..., so the tree is one long right
-    // spine. A loop handles 5,000 nodes easily; so does recursion.
-    (void)rec;
-    return false;
+    if (root_ == nullptr) {
+        root_ = new Node{std::move(rec), nullptr, nullptr};
+        count_++;
+        return true;
+    }
+
+    Node* cur = root_;
+    while (true) {
+        if (rec.id == cur->rec.id) {
+            return false;
+        }
+        if (rec.id < cur->rec.id) {
+            if (cur->left == nullptr) {
+                cur->left = new Node{std::move(rec), nullptr, nullptr};
+                break;
+            }
+            cur = cur->left;
+        } else {
+            if (cur->right == nullptr) {
+                cur->right = new Node{std::move(rec), nullptr, nullptr};
+                break;
+            }
+            cur = cur->right;
+        }
+    }
+    count_++;
+    return true;
 }
 
 const MemoryRecord* MemoryIndex::find(std::uint64_t id) const {
-    // TODO
-    (void)id;
+    Node* cur = root_;
+    while (cur != nullptr) {
+        if (id == cur->rec.id) return &cur->rec;
+        if (id < cur->rec.id) {
+            cur = cur->left;
+        } else {
+            cur = cur->right;
+        }
+    }
     return nullptr;
 }
 
 bool MemoryIndex::remove(std::uint64_t id) {
-    // TODO: leaf, one child, two children (use the in-order successor or
-    // predecessor). Spec Appendix C draws all three.
-    // Clue: the successor (leftmost node of the right subtree) has no left
-    // child but MAY have a right child: that child takes its place.
-    // Clue: --count_ exactly once per successful remove. Counting inside
-    // the helper AND here double-counts the two-children case.
-    // Clue: when the removed node is the root, root_ itself must change.
-    (void)id;
-    return false;
+    bool removed = false;
+    root_ = remove_node(root_, id, &removed);
+    if (removed) count_--;
+    return removed;
 }
 
 std::size_t MemoryIndex::size() const noexcept { return count_; }
 
 std::size_t MemoryIndex::height() const {
-    // TODO: empty tree = 0, one node = 1, otherwise 1 + the taller child.
-    return 0;
+    return height_of(root_);
 }
 
 void MemoryIndex::for_each_in_order(const std::function<void(const MemoryRecord&)>& fn) const {
-    // TODO: left subtree, then fn(node->rec), then right subtree.
-    (void)fn;
+    in_order(root_, fn);
 }
 
 void MemoryIndex::clear() {
-    // TODO
-    // Clue: after freeing the nodes, set root_ = nullptr and count_ = 0, or
-    // the destructor frees them a second time.
+    destroy(root_);
+    root_ = nullptr;
+    count_ = 0;
+}
+
+void MemoryIndex::destroy(Node* n) {
+    if (n == nullptr) return;
+    destroy(n->left);
+    destroy(n->right);
+    delete n;
+}
+
+std::size_t MemoryIndex::height_of(const Node* n) {
+    if (n == nullptr) return 0;
+    std::size_t left_height = height_of(n->left);
+    std::size_t right_height = height_of(n->right);
+    if (left_height > right_height) return left_height + 1;
+    return right_height + 1;
+}
+
+void MemoryIndex::in_order(const Node* n, const std::function<void(const MemoryRecord&)>& fn) {
+    if (n == nullptr) return;
+    in_order(n->left, fn);
+    fn(n->rec);
+    in_order(n->right, fn);
+}
+
+// returns the new root of this subtree so the parent can relink
+MemoryIndex::Node* MemoryIndex::remove_node(Node* n, std::uint64_t id, bool* removed) {
+    if (n == nullptr) return nullptr;
+
+    if (id < n->rec.id) {
+        n->left = remove_node(n->left, id, removed);
+        return n;
+    }
+    if (id > n->rec.id) {
+        n->right = remove_node(n->right, id, removed);
+        return n;
+    }
+
+    *removed = true;
+
+    if (n->left == nullptr && n->right == nullptr) {
+        delete n;
+        return nullptr;
+    }
+    if (n->left == nullptr) {
+        Node* child = n->right;
+        delete n;
+        return child;
+    }
+    if (n->right == nullptr) {
+        Node* child = n->left;
+        delete n;
+        return child;
+    }
+    // 2 kids, copy successor (min of right side) up then remove it from the right
+    Node* successor = n->right;
+    while (successor->left != nullptr) {
+        successor = successor->left;
+    }
+    n->rec = successor->rec;
+    n->right = remove_node(n->right, successor->rec.id, removed);
+    return n;
 }
