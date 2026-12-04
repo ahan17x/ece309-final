@@ -78,7 +78,7 @@ public:
         if (map_.size() == capacity_) {
             Node* old = tail_;
             remove_from_list(old);
-            map_.erase(old->key);   // erase before teh delete or old->key is gone
+            map_.erase(old->key);   // erase before the delete or old->key is gone
             delete old;
             stats_.evictions++;
         }

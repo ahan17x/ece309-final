@@ -85,7 +85,6 @@ private:
             }
             if (less_(data_[child], data_[i])) {
                 std::swap(data_[i], data_[child]);
-                // std::cerr << "swap " << i << " <-> " << child << "\n";
                 i = child;
             } else {
                 break;
